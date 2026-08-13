@@ -2,10 +2,17 @@ import pool from "../config/db.js";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 
-export const register = async (req, res) => {
+export const register = async (req, res, next) => {
   const { name, phone, password, role } = req.body;
 
   try {
+    // bcrypt.hash / the INSERT would otherwise fail with an opaque 500.
+    if (!name || !phone || !password) {
+      return res
+        .status(400)
+        .json({ error: "name, phone and password are required" });
+    }
+
     const hashedPassword = await bcrypt.hash(password, 10);
 
     const user = await pool.query(
@@ -15,14 +22,18 @@ export const register = async (req, res) => {
 
     res.json(user.rows[0]);
   } catch (err) {
-    res.status(500).json(err.message);
+    next(err);
   }
 };
 
-export const login = async (req, res) => {
+export const login = async (req, res, next) => {
   const { phone, password } = req.body;
 
   try {
+    if (!phone || !password) {
+      return res.status(400).json({ error: "phone and password are required" });
+    }
+
     const user = await pool.query(
       "SELECT * FROM users WHERE phone=$1",
       [phone]
@@ -57,47 +68,70 @@ export const login = async (req, res) => {
   phone: user.rows[0].phone // ✅ add phone
 });
   } catch (err) {
-  console.error("LOGIN ERROR:", err);
-  res.status(500).json(err.message);
-}
+    next(err);
+  }
 };
-export const saveFcmToken = async (req, res) => {
+export const saveFcmToken = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const { fcm_token } = req.body;
 
-    await pool.query(
+    if (!fcm_token) {
+      return res.status(400).json({ error: "fcm_token is required" });
+    }
+
+    const result = await pool.query(
       "UPDATE users SET fcm_token = $1 WHERE id = $2",
       [fcm_token, userId]
     );
 
+    if (result.rowCount === 0) {
+      return res.status(404).json({ error: "User not found" });
+    }
+
     res.json({ message: "FCM token saved" });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 // Update profile
-export const updateProfile = async (req, res) => {
+export const updateProfile = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const { name, phone } = req.body;
+
+    if (!name || !phone) {
+      return res.status(400).json({ error: "name and phone are required" });
+    }
 
     const result = await pool.query(
       "UPDATE users SET name = $1, phone = $2 WHERE id = $3 RETURNING id, name, phone, role",
       [name, phone, userId]
     );
 
+    // Nothing updated means the token points at a deleted user; reporting
+    // "Profile updated" with an empty user would hide that.
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "User not found" });
+    }
+
     res.json({ message: "Profile updated", user: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // Change password
-export const changePassword = async (req, res) => {
+export const changePassword = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const { current_password, new_password } = req.body;
+
+    if (!current_password || !new_password) {
+      return res
+        .status(400)
+        .json({ error: "current_password and new_password are required" });
+    }
 
     const user = await pool.query(
       "SELECT * FROM users WHERE id = $1",
@@ -126,13 +160,13 @@ export const changePassword = async (req, res) => {
 
     res.json({ message: "Password changed successfully" });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // Get order statistics for customer
 
-export const getMyStats = async (req, res) => {
+export const getMyStats = async (req, res, next) => {
   try {
     const userId = req.user.id;
 
@@ -157,6 +191,6 @@ export const getMyStats = async (req, res) => {
       loyalty_points: user.rows[0]?.loyalty_points || 0,
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };

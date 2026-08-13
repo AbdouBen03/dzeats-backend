@@ -1,12 +1,18 @@
-import pool from "../config/db.js";
+import pool, { withTransaction } from "../config/db.js";
 import bcrypt from "bcrypt";
 
 // Create any user (driver or restaurant_owner)
-export const createUser = async (req, res) => {
+export const createUser = async (req, res, next) => {
   const { name, phone, password, role } = req.body;
  console.log("Admin creating user, req.user:", req.user);
 
   try {
+    if (!name || !phone || !password) {
+      return res
+        .status(400)
+        .json({ error: "name, phone and password are required" });
+    }
+
     if (!["driver", "restaurant_owner", "admin"].includes(role)) {
       return res.status(400).json({ error: "Invalid role" });
     }
@@ -20,17 +26,20 @@ export const createUser = async (req, res) => {
 
     res.json({ message: "User created", user: result.rows[0] });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // Create restaurant and assign to owner
-export const createRestaurantForOwner = async (req, res) => {
+export const createRestaurantForOwner = async (req, res, next) => {
   const { name, location, owner_id } = req.body;
   const bannerUrl = req.file ? req.file.path : null;
 
   try {
+    if (!name || !owner_id) {
+      return res.status(400).json({ error: "name and owner_id are required" });
+    }
+
     const result = await pool.query(
       "INSERT INTO restaurants (name, location, owner_id, banner_url) VALUES ($1,$2,$3,$4) RETURNING *",
       [name, location, owner_id, bannerUrl]
@@ -38,13 +47,12 @@ export const createRestaurantForOwner = async (req, res) => {
 
     res.json({ message: "Restaurant created", restaurant: result.rows[0] });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // Get all users
-export const getAllUsers = async (req, res) => {
+export const getAllUsers = async (req, res, next) => {
   try {
     const result = await pool.query(
       `SELECT id, name, phone, role,
@@ -55,12 +63,12 @@ export const getAllUsers = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // Block / unblock a user
-export const setUserBlocked = async (req, res) => {
+export const setUserBlocked = async (req, res, next) => {
   try {
     const { id } = req.params;
     const { blocked } = req.body;
@@ -73,12 +81,12 @@ export const setUserBlocked = async (req, res) => {
     }
     res.json({ message: "User updated", user: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // Add or remove loyalty points (amount can be negative). Never goes below 0.
-export const adjustUserPoints = async (req, res) => {
+export const adjustUserPoints = async (req, res, next) => {
   try {
     const { id } = req.params;
     const amount = Number(req.body.amount || 0);
@@ -93,12 +101,12 @@ export const adjustUserPoints = async (req, res) => {
     }
     res.json({ message: "Points updated", user: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // Drivers with their performance stats (admin view)
-export const getDriversWithStats = async (req, res) => {
+export const getDriversWithStats = async (req, res, next) => {
   try {
     const result = await pool.query(`
       SELECT u.id, u.name, u.phone, u.role,
@@ -129,12 +137,12 @@ export const getDriversWithStats = async (req, res) => {
       active: d.active === true,
     })));
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // A user's order history (admin view)
-export const getUserOrders = async (req, res) => {
+export const getUserOrders = async (req, res, next) => {
   try {
     const { id } = req.params;
     const result = await pool.query(
@@ -148,11 +156,11 @@ export const getUserOrders = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 // Update user
-export const updateUser = async (req, res) => {
+export const updateUser = async (req, res, next) => {
   try {
     const { id } = req.params;
     const { name, phone } = req.body;
@@ -168,23 +176,28 @@ export const updateUser = async (req, res) => {
 
     res.json({ message: "User updated", user: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // Delete user
-export const deleteUser = async (req, res) => {
+export const deleteUser = async (req, res, next) => {
   try {
     const { id } = req.params;
 
-    await pool.query("DELETE FROM users WHERE id = $1", [id]);
+    const result = await pool.query("DELETE FROM users WHERE id = $1", [id]);
+
+    if (result.rowCount === 0) {
+      return res.status(404).json({ error: "User not found" });
+    }
+
     res.json({ message: "User deleted" });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 // Update restaurant
-export const updateRestaurant = async (req, res) => {
+export const updateRestaurant = async (req, res, next) => {
   try {
     const { id } = req.params;
     const { name, location } = req.body;
@@ -200,13 +213,13 @@ export const updateRestaurant = async (req, res) => {
 
     res.json({ message: "Restaurant updated", restaurant: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // Toggle restaurant admin flags (approved / verified / blocked / is_open).
 // Send any subset, e.g. { verified: true } or { blocked: true }.
-export const updateRestaurantFlags = async (req, res) => {
+export const updateRestaurantFlags = async (req, res, next) => {
   try {
     const { id } = req.params;
     const allowed = ["approved", "verified", "blocked", "is_open"];
@@ -232,12 +245,12 @@ export const updateRestaurantFlags = async (req, res) => {
     }
     res.json({ message: "Restaurant updated", restaurant: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // Sponsor a restaurant for N days (0 days = stop sponsoring).
-export const sponsorRestaurant = async (req, res) => {
+export const sponsorRestaurant = async (req, res, next) => {
   try {
     const { id } = req.params;
     const days = Number(req.body.days || 0);
@@ -258,27 +271,38 @@ export const sponsorRestaurant = async (req, res) => {
     }
     res.json({ message: "Sponsorship updated", restaurant: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // Delete restaurant
-export const deleteRestaurant = async (req, res) => {
+export const deleteRestaurant = async (req, res, next) => {
   try {
     const { id } = req.params;
 
-    // delete menu items first to avoid foreign key error
-    await pool.query("DELETE FROM menu_items WHERE restaurant_id = $1", [id]);
-    await pool.query("DELETE FROM restaurants WHERE id = $1", [id]);
+    // Both deletes must succeed or neither: a failure on the second one used to
+    // leave the restaurant in place with its whole menu already gone.
+    const deleted = await withTransaction(async (client) => {
+      await client.query("DELETE FROM menu_items WHERE restaurant_id = $1", [id]);
+      const result = await client.query(
+        "DELETE FROM restaurants WHERE id = $1",
+        [id]
+      );
+      return result.rowCount;
+    });
+
+    if (deleted === 0) {
+      return res.status(404).json({ error: "Restaurant not found" });
+    }
 
     res.json({ message: "Restaurant deleted" });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // Get all restaurants
-export const getAllRestaurants = async (req, res) => {
+export const getAllRestaurants = async (req, res, next) => {
   try {
     const result = await pool.query(
       `SELECT r.*, u.name AS owner_name, u.phone AS owner_phone
@@ -288,12 +312,12 @@ export const getAllRestaurants = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // Get all orders (admin view)
-export const getAllOrders = async (req, res) => {
+export const getAllOrders = async (req, res, next) => {
   try {
     const result = await pool.query(
       `SELECT o.*, 
@@ -308,13 +332,13 @@ export const getAllOrders = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 
 // ─── Admin dashboard stats ───────────────────────────────────────────────────
-export const getAdminStats = async (req, res) => {
+export const getAdminStats = async (req, res, next) => {
   try {
     const totals = await pool.query(`
       SELECT
@@ -419,7 +443,7 @@ export const getAdminStats = async (req, res) => {
       })),
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
@@ -429,7 +453,7 @@ const ORDER_STATUSES = [
 ];
 
 // Change an order's status to any valid value.
-export const adminSetOrderStatus = async (req, res) => {
+export const adminSetOrderStatus = async (req, res, next) => {
   try {
     const { id } = req.params;
     const { status } = req.body;
@@ -449,15 +473,26 @@ export const adminSetOrderStatus = async (req, res) => {
     }
     res.json({ message: "Status updated", order: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // Assign / reassign a driver to an order.
-export const adminAssignDriver = async (req, res) => {
+export const adminAssignDriver = async (req, res, next) => {
   try {
     const { id } = req.params;
     const driverId = req.body.driver_id ? Number(req.body.driver_id) : null;
+
+    if (driverId !== null) {
+      const driver = await pool.query(
+        "SELECT 1 FROM users WHERE id = $1 AND role = 'driver'",
+        [driverId]
+      );
+      if (driver.rows.length === 0) {
+        return res.status(400).json({ error: "Driver not found" });
+      }
+    }
+
     const result = await pool.query(
       "UPDATE orders SET driver_id = $1 WHERE id = $2 RETURNING *",
       [driverId, id]
@@ -467,12 +502,12 @@ export const adminAssignDriver = async (req, res) => {
     }
     res.json({ message: "Driver assigned", order: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // Refund an order: mark refunded and cancel it.
-export const adminRefundOrder = async (req, res) => {
+export const adminRefundOrder = async (req, res, next) => {
   try {
     const { id } = req.params;
     const result = await pool.query(
@@ -485,23 +520,32 @@ export const adminRefundOrder = async (req, res) => {
     }
     res.json({ message: "Order refunded", order: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // also add update restaurant banner
-export const updateRestaurantBanner = async (req, res) => {
+export const updateRestaurantBanner = async (req, res, next) => {
   const { id } = req.params;
   const bannerUrl = req.file ? req.file.path : null;
 
   try {
+    // A failed / missing upload used to silently blank the existing banner.
+    if (!bannerUrl) {
+      return res.status(400).json({ error: "No banner image uploaded" });
+    }
+
     const result = await pool.query(
       "UPDATE restaurants SET banner_url = $1 WHERE id = $2 RETURNING *",
       [bannerUrl, id]
     );
 
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "Restaurant not found" });
+    }
+
     res.json({ message: "Banner updated", restaurant: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };

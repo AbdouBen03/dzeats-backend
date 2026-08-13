@@ -1,5 +1,12 @@
 import pool from "../config/db.js";
 
+// Route params are strings: an unparseable id must be a 400, not a database
+// error surfaced as a 500.
+const parsePostId = (raw) => {
+  const id = Number(raw);
+  return Number.isInteger(id) && id > 0 ? id : null;
+};
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Community reviews feed
 //
@@ -10,7 +17,7 @@ import pool from "../config/db.js";
 // ─────────────────────────────────────────────────────────────────────────────
 
 // CREATE A POST — multipart: photo (file), rating, caption, restaurant_id
-export const createPost = async (req, res) => {
+export const createPost = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const { rating, caption, restaurant_id } = req.body;
@@ -38,12 +45,12 @@ export const createPost = async (req, res) => {
 
     res.status(201).json(result.rows[0]);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // GET FEED — newest first, with author + restaurant names, counts, liked flag
-export const getFeed = async (req, res) => {
+export const getFeed = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const result = await pool.query(
@@ -66,15 +73,28 @@ export const getFeed = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // TOGGLE LIKE — returns { liked, like_count }
-export const toggleLike = async (req, res) => {
+export const toggleLike = async (req, res, next) => {
   try {
     const userId = req.user.id;
-    const postId = Number(req.params.id);
+    const postId = parsePostId(req.params.id);
+
+    if (!postId) {
+      return res.status(400).json({ error: "Invalid post id" });
+    }
+
+    const post = await pool.query(
+      "SELECT 1 FROM community_posts WHERE id = $1",
+      [postId]
+    );
+
+    if (post.rows.length === 0) {
+      return res.status(404).json({ error: "Post not found" });
+    }
 
     const existing = await pool.query(
       "SELECT 1 FROM community_likes WHERE post_id = $1 AND user_id = $2",
@@ -103,14 +123,19 @@ export const toggleLike = async (req, res) => {
 
     res.json({ liked, like_count: Number(count.rows[0].c) });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // GET COMMENTS — oldest first
-export const getComments = async (req, res) => {
+export const getComments = async (req, res, next) => {
   try {
-    const postId = Number(req.params.id);
+    const postId = parsePostId(req.params.id);
+
+    if (!postId) {
+      return res.status(400).json({ error: "Invalid post id" });
+    }
+
     const result = await pool.query(
       `SELECT c.id, c.user_id, c.comment, c.created_at, u.name AS author_name
        FROM community_comments c
@@ -121,16 +146,20 @@ export const getComments = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // ADD COMMENT — returns the created comment with author_name
-export const addComment = async (req, res) => {
+export const addComment = async (req, res, next) => {
   try {
     const userId = req.user.id;
-    const postId = Number(req.params.id);
+    const postId = parsePostId(req.params.id);
     const { comment } = req.body;
+
+    if (!postId) {
+      return res.status(400).json({ error: "Invalid post id" });
+    }
 
     if (!comment || !comment.trim()) {
       return res.status(400).json({ error: "Comment is empty" });
@@ -151,15 +180,19 @@ export const addComment = async (req, res) => {
       author_name: u.rows[0]?.name || "",
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // DELETE POST — only the author can delete their own post
-export const deletePost = async (req, res) => {
+export const deletePost = async (req, res, next) => {
   try {
     const userId = req.user.id;
-    const postId = Number(req.params.id);
+    const postId = parsePostId(req.params.id);
+
+    if (!postId) {
+      return res.status(400).json({ error: "Invalid post id" });
+    }
 
     const result = await pool.query(
       "DELETE FROM community_posts WHERE id = $1 AND user_id = $2 RETURNING id",
@@ -173,6 +206,6 @@ export const deletePost = async (req, res) => {
     }
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };

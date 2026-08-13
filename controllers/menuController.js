@@ -1,6 +1,6 @@
 import pool from "../config/db.js";
 
-export const getMenu = async (req, res) => {
+export const getMenu = async (req, res, next) => {
   const { restaurant_id } = req.params;
   try {
     const result = await pool.query(
@@ -18,11 +18,11 @@ export const getMenu = async (req, res) => {
     }));
     res.json(formatted);
   } catch (err) {
-    res.status(500).json(err.message);
+    next(err);
   }
 };
 
-export const getOwnerMenu = async (req, res) => {
+export const getOwnerMenu = async (req, res, next) => {
   try {
     const userId = req.user.id;
 
@@ -54,11 +54,11 @@ export const getOwnerMenu = async (req, res) => {
 
     res.json({ restaurant: restaurant.rows[0], menu: formatted });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
-export const addMenuItem = async (req, res) => {
+export const addMenuItem = async (req, res, next) => {
   try {
     const userId = req.user.id;
 
@@ -75,6 +75,12 @@ export const addMenuItem = async (req, res) => {
     const restaurantId = restaurant.rows[0].id;
     const imageUrl = req.file ? req.file.path : null;
 
+    if (!name || !Number.isFinite(Number(price))) {
+      return res
+        .status(400)
+        .json({ error: "name and a numeric price are required" });
+    }
+
     const result = await pool.query(
       "INSERT INTO menu_items (restaurant_id, name, price, image_url, category) VALUES ($1,$2,$3,$4,$5) RETURNING *",
       [restaurantId, name, Number(price), imageUrl, category || "Main"]
@@ -82,16 +88,22 @@ export const addMenuItem = async (req, res) => {
 
     res.json(result.rows[0]);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
-export const editMenuItem = async (req, res) => {
+export const editMenuItem = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const { id } = req.params;
     const { name, price, category } = req.body;
     const imageUrl = req.file ? req.file.path : null;
+
+    if (!name || !Number.isFinite(Number(price))) {
+      return res
+        .status(400)
+        .json({ error: "name and a numeric price are required" });
+    }
 
     const check = await pool.query(
       `SELECT mi.* FROM menu_items mi
@@ -116,11 +128,11 @@ export const editMenuItem = async (req, res) => {
 
     res.json(result.rows[0]);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
-export const deleteMenuItem = async (req, res) => {
+export const deleteMenuItem = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const { id } = req.params;
@@ -139,11 +151,11 @@ export const deleteMenuItem = async (req, res) => {
     await pool.query("DELETE FROM menu_items WHERE id = $1", [id]);
     res.json({ message: "Item deleted" });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
-export const toggleHideMenuItem = async (req, res) => {
+export const toggleHideMenuItem = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const { id } = req.params;
@@ -168,6 +180,6 @@ export const toggleHideMenuItem = async (req, res) => {
 
     res.json({ message: "Item updated", item: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };

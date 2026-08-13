@@ -1,6 +1,6 @@
 import pool from "../config/db.js";
 
-export const getRestaurants = async (req, res) => {
+export const getRestaurants = async (req, res, next) => {
   try {
     // Hide blocked / unapproved restaurants from customers; show active
     // sponsored ones first, then open restaurants.
@@ -16,25 +16,29 @@ export const getRestaurants = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json(err.message);
+    next(err);
   }
 };
 
-export const createRestaurant = async (req, res) => {
+export const createRestaurant = async (req, res, next) => {
   const { name, location } = req.body;
   try {
+    if (!name || !location) {
+      return res.status(400).json({ error: "name and location are required" });
+    }
+
     const result = await pool.query(
       "INSERT INTO restaurants (name, location) VALUES ($1, $2) RETURNING *",
       [name, location]
     );
     res.json(result.rows[0]);
   } catch (err) {
-    res.status(500).json(err.message);
+    next(err);
   }
 };
 
 // Owner updates their restaurant settings
-export const updateRestaurantSettings = async (req, res) => {
+export const updateRestaurantSettings = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const {
@@ -81,15 +85,21 @@ export const updateRestaurantSettings = async (req, res) => {
       ]
     );
 
+    // No row updated means this owner has no restaurant yet; responding with an
+    // empty 200 body made the client look like it saved successfully.
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "Restaurant not found" });
+    }
+
     res.json(result.rows[0]);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // Owner analytics: orders this week, revenue, best seller, returning customers,
 // plus a 7-day daily series for the dashboard chart.
-export const getRestaurantAnalytics = async (req, res) => {
+export const getRestaurantAnalytics = async (req, res, next) => {
   try {
     const userId = req.user.id;
 
@@ -197,11 +207,11 @@ export const getRestaurantAnalytics = async (req, res) => {
       })),
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
-export const updateMyRestaurant = async (req, res) => {
+export const updateMyRestaurant = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const { name, location } = req.body;
@@ -223,6 +233,6 @@ export const updateMyRestaurant = async (req, res) => {
 
     res.json({ message: "Restaurant updated", restaurant: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };

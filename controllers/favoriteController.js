@@ -1,6 +1,6 @@
 import pool from "../config/db.js";
 
-export const getFavorites = async (req, res) => {
+export const getFavorites = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const result = await pool.query(
@@ -12,12 +12,12 @@ export const getFavorites = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
 // Just the restaurant ids this user favourited (for showing filled hearts).
-export const getFavoriteIds = async (req, res) => {
+export const getFavoriteIds = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const result = await pool.query(
@@ -26,14 +26,18 @@ export const getFavoriteIds = async (req, res) => {
     );
     res.json(result.rows.map((r) => r.restaurant_id));
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
-export const toggleFavorite = async (req, res) => {
+export const toggleFavorite = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const { restaurant_id } = req.body;
+
+    if (!restaurant_id) {
+      return res.status(400).json({ error: "restaurant_id is required" });
+    }
 
     const existing = await pool.query(
       "SELECT * FROM favorite_restaurants WHERE user_id = $1 AND restaurant_id = $2",
@@ -54,6 +58,6 @@ export const toggleFavorite = async (req, res) => {
       res.json({ message: "Added to favorites", isFavorite: true });
     }
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };

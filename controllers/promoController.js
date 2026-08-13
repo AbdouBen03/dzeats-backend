@@ -1,8 +1,14 @@
 import pool from "../config/db.js";
 
-export const validatePromoCode = async (req, res) => {
+export const validatePromoCode = async (req, res, next) => {
   try {
     const { code, total } = req.body;
+
+    // code.toUpperCase() on a missing code throws a TypeError, i.e. a 500 for
+    // what is really a bad request.
+    if (!code) {
+      return res.status(400).json({ error: "code is required" });
+    }
 
     const result = await pool.query(
       `SELECT * FROM promo_codes 
@@ -27,24 +33,30 @@ export const validatePromoCode = async (req, res) => {
       discount_amount: discount.toFixed(2),
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
-export const getAllPromoCodes = async (req, res) => {
+export const getAllPromoCodes = async (req, res, next) => {
   try {
     const result = await pool.query(
       "SELECT * FROM promo_codes ORDER BY id DESC"
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
-export const createPromoCode = async (req, res) => {
+export const createPromoCode = async (req, res, next) => {
   try {
     const { code, discount_percent, max_uses, expires_at } = req.body;
+
+    if (!code || discount_percent == null) {
+      return res
+        .status(400)
+        .json({ error: "code and discount_percent are required" });
+    }
 
     const result = await pool.query(
       `INSERT INTO promo_codes (code, discount_percent, max_uses, expires_at)
@@ -54,16 +66,24 @@ export const createPromoCode = async (req, res) => {
 
     res.json(result.rows[0]);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
-export const deletePromoCode = async (req, res) => {
+export const deletePromoCode = async (req, res, next) => {
   try {
     const { id } = req.params;
-    await pool.query("DELETE FROM promo_codes WHERE id = $1", [id]);
+    const result = await pool.query(
+      "DELETE FROM promo_codes WHERE id = $1",
+      [id]
+    );
+
+    if (result.rowCount === 0) {
+      return res.status(404).json({ error: "Promo code not found" });
+    }
+
     res.json({ message: "Promo code deleted" });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
