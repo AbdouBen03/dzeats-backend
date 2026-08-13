@@ -15,10 +15,55 @@ import communityRoutes from "./routes/community.js";
 
 dotenv.config();
 
+if (!process.env.JWT_SECRET) {
+  console.error(
+    "FATAL: JWT_SECRET is not set. Without it every token check fails " +
+      "at runtime, so refuse to start."
+  );
+  process.exit(1);
+}
+
+if (process.env.JWT_SECRET.length < 32) {
+  console.warn(
+    "WARNING: JWT_SECRET is shorter than 32 characters and is brute-forceable."
+  );
+}
+
 const app = express();
 
-app.use(cors());
-app.use(express.json());
+app.disable("x-powered-by");
+
+// Behind a hosting proxy (Render, Railway, nginx) req.ip is the proxy unless
+// we trust the forwarding headers — set TRUST_PROXY=1 there so rate limiting
+// keys on the real client IP.
+if (process.env.TRUST_PROXY) {
+  app.set("trust proxy", Number(process.env.TRUST_PROXY) || 1);
+}
+
+// Browser clients must be allowlisted via CORS_ORIGINS (comma separated).
+// The mobile app sends no Origin header, so it is unaffected either way.
+const allowedOrigins = (process.env.CORS_ORIGINS || "")
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+if (allowedOrigins.length === 0) {
+  console.warn(
+    "WARNING: CORS_ORIGINS is not set — every browser origin is allowed. " +
+      "Set CORS_ORIGINS to your dashboard URL(s) in production."
+  );
+}
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.length === 0) return callback(null, true);
+      if (allowedOrigins.includes(origin)) return callback(null, true);
+      return callback(null, false);
+    },
+  })
+);
+app.use(express.json({ limit: "100kb" }));
 
 // ✅ All routes BEFORE app.listen
 app.use("/api/auth", authRoutes);
@@ -37,6 +82,15 @@ app.get("/", (req, res) => {
   res.send("DZeats API is working 🚀");
 });
 
-app.listen(5000, "0.0.0.0", () => {
-  console.log("Server running on port 5000");
+// Catch-all error handler: log the detail, never leak it to the client.
+app.use((err, req, res, next) => {
+  console.error("UNHANDLED ERROR:", err);
+  if (res.headersSent) return next(err);
+  res.status(err.status || 500).json({ error: "Internal server error" });
+});
+
+const PORT = Number(process.env.PORT) || 5000;
+
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`Server running on port ${PORT}`);
 });

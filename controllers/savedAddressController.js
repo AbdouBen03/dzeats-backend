@@ -1,4 +1,5 @@
 import pool from "../config/db.js";
+import { serverError } from "../utils/httpError.js";
 
 export const getSavedAddresses = async (req, res) => {
   try {
@@ -9,7 +10,7 @@ export const getSavedAddresses = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -24,7 +25,7 @@ export const addSavedAddress = async (req, res) => {
     );
     res.json(result.rows[0]);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -39,6 +40,6 @@ export const deleteSavedAddress = async (req, res) => {
     );
     res.json({ message: "Address deleted" });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };

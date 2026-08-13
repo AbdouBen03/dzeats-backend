@@ -1,4 +1,5 @@
 import pool from "../config/db.js";
+import { serverError } from "../utils/httpError.js";
 import { sendNotification, sendNotificationToRole } from "../utils/notify.js";
 
 // ─── Driver fee helpers ──────────────────────────────────────────────────────
@@ -53,6 +54,34 @@ function driverBonusPercent(monthPoints) {
   return 0;
 }
 
+export const ORDER_STATUSES = [
+  "pending", "confirmed", "on_the_way", "delivered", "cancelled",
+];
+
+// Returns the order row when the caller is allowed to see it (its customer,
+// its driver, the owner of the restaurant it was placed with, or an admin),
+// otherwise null.
+async function findAccessibleOrder(user, orderId) {
+  const result = await pool.query(
+    `SELECT o.*, r.owner_id AS restaurant_owner_id
+     FROM orders o
+     LEFT JOIN restaurants r ON r.id = o.restaurant_id
+     WHERE o.id = $1`,
+    [orderId]
+  );
+
+  const order = result.rows[0];
+  if (!order) return null;
+
+  const allowed =
+    user.role === "admin" ||
+    order.user_id === user.id ||
+    order.driver_id === user.id ||
+    order.restaurant_owner_id === user.id;
+
+  return allowed ? order : null;
+}
+
 // CREATE ORDER
 export const createOrder = async (req, res) => {
   try {
@@ -60,16 +89,20 @@ export const createOrder = async (req, res) => {
     const {
       restaurant_id,
       items,
-      total,
       delivery_address,
-      delivery_fee,
       promo_code,
-      discount,
       scheduled_at,
       delivery_latitude,
       delivery_longitude,
       redeem_points,
     } = req.body;
+
+    if (!Array.isArray(items) || items.length === 0 || items.length > 50) {
+      return res.status(400).json({ error: "Order has no items" });
+    }
+    if (typeof delivery_address !== "string" || !delivery_address.trim()) {
+      return res.status(400).json({ error: "Delivery address is required" });
+    }
 
     // validate restaurant
     const restaurant = await pool.query(
@@ -83,23 +116,88 @@ export const createOrder = async (req, res) => {
 
     const rest = restaurant.rows[0];
 
+    if (rest.blocked === true || rest.approved === false) {
+      return res.status(403).json({ error: "Restaurant is unavailable" });
+    }
+
     if (!rest.is_open) {
       return res.status(400).json({ error: "Restaurant is currently closed" });
     }
 
-    if (Number(total) < Number(rest.min_order || 0)) {
+    // Price the order from the menu rows in the database — never from the
+    // amounts the client sent, which a customer could tamper with.
+    const requested = items.map((item) => ({
+      id: Number(item.id),
+      quantity: Number(item.quantity),
+      note: typeof item.note === "string" ? item.note.slice(0, 200) : null,
+    }));
+
+    if (
+      requested.some(
+        (i) =>
+          !Number.isInteger(i.id) ||
+          !Number.isInteger(i.quantity) ||
+          i.quantity < 1 ||
+          i.quantity > 50
+      )
+    ) {
+      return res.status(400).json({ error: "Invalid order items" });
+    }
+
+    const menuRows = await pool.query(
+      `SELECT id, name, price FROM menu_items
+       WHERE restaurant_id = $1
+         AND id = ANY($2::int[])
+         AND COALESCE(is_hidden, false) = false`,
+      [rest.id, requested.map((i) => i.id)]
+    );
+
+    const menuById = new Map(menuRows.rows.map((m) => [m.id, m]));
+    if (requested.some((i) => !menuById.has(i.id))) {
+      return res.status(400).json({
+        error: "One or more items are unavailable for this restaurant",
+      });
+    }
+
+    const subtotal = requested.reduce(
+      (sum, i) => sum + Number(menuById.get(i.id).price) * i.quantity,
+      0
+    );
+
+    if (subtotal < Number(rest.min_order || 0)) {
       return res.status(400).json({
         error: `Minimum order is ${rest.min_order} DA`,
       });
     }
 
-    // use promo code
+    const deliveryFee = Number(rest.delivery_fee || 0);
+
+    // Apply (and consume) the promo code server-side; the conditional UPDATE
+    // is what enforces max_uses under concurrent checkouts.
+    let discountAmount = 0;
+    let appliedPromo = null;
     if (promo_code) {
-      await pool.query(
-        "UPDATE promo_codes SET used_count = used_count + 1 WHERE code = $1",
-        [promo_code.toUpperCase()]
+      const code = String(promo_code).toUpperCase();
+      const promo = await pool.query(
+        `UPDATE promo_codes SET used_count = used_count + 1
+         WHERE code = $1
+           AND is_active = TRUE
+           AND used_count < max_uses
+           AND (expires_at IS NULL OR expires_at > NOW())
+         RETURNING discount_percent`,
+        [code]
       );
+
+      if (promo.rows.length === 0) {
+        return res.status(400).json({ error: "Invalid or expired promo code" });
+      }
+
+      appliedPromo = code;
+      discountAmount =
+        (subtotal * Number(promo.rows[0].discount_percent)) / 100;
     }
+
+    const total = Math.max(0, subtotal - discountAmount + deliveryFee);
 
     // calculate estimated delivery time
     const estimatedMinutes = Math.floor(
@@ -108,14 +206,19 @@ export const createOrder = async (req, res) => {
         (rest.delivery_time_min || 20)
     );
 
-    // Validate loyalty-points redemption (customer spends points for a reward).
+    // Loyalty-points redemption: the conditional UPDATE both checks and
+    // deducts the balance, so concurrent checkouts cannot spend it twice.
     const redeem = Number(redeem_points || 0);
+    if (!Number.isInteger(redeem) || redeem < 0) {
+      return res.status(400).json({ error: "Invalid points redemption" });
+    }
     if (redeem > 0) {
-      const bal = await pool.query(
-        "SELECT loyalty_points FROM users WHERE id = $1",
-        [userId]
+      const spent = await pool.query(
+        `UPDATE users SET loyalty_points = loyalty_points - $1
+         WHERE id = $2 AND loyalty_points >= $1`,
+        [redeem, userId]
       );
-      if (Number(bal.rows[0]?.loyalty_points || 0) < redeem) {
+      if (spent.rowCount === 0) {
         return res.status(400).json({ error: "Not enough points" });
       }
     }
@@ -130,11 +233,11 @@ export const createOrder = async (req, res) => {
       [
         userId,
         restaurant_id,
-        Number(total),
-        delivery_address,
-        Number(delivery_fee || 0),
-        promo_code || null,
-        Number(discount || 0),
+        total,
+        delivery_address.trim(),
+        deliveryFee,
+        appliedPromo,
+        discountAmount,
         scheduled_at || null,
         delivery_latitude != null ? Number(delivery_latitude) : null,
         delivery_longitude != null ? Number(delivery_longitude) : null,
@@ -143,23 +246,24 @@ export const createOrder = async (req, res) => {
 
     const order = orderResult.rows[0];
 
-    for (const item of items) {
+    for (const item of requested) {
+      const menuItem = menuById.get(item.id);
       await pool.query(
         `INSERT INTO order_items
           (order_id, menu_item_id, name, quantity, price, note)
          VALUES ($1, $2, $3, $4, $5, $6)`,
-        [order.id, item.id, item.name, item.quantity, Number(item.price),
-         item.note || null]
+        [order.id, menuItem.id, menuItem.name, item.quantity,
+         Number(menuItem.price), item.note]
       );
     }
 
-    // Loyalty points: earn 1 per 10 DA, minus any points redeemed at checkout.
-    const pointsEarned = Math.floor(Number(total) / 10);
-    const netPoints = pointsEarned - redeem;
-    if (netPoints !== 0) {
+    // Loyalty points earned on this order (redeemed points were already
+    // deducted above).
+    const pointsEarned = Math.floor(total / 10);
+    if (pointsEarned > 0) {
       await pool.query(
-        "UPDATE users SET loyalty_points = GREATEST(0, loyalty_points + $1) WHERE id = $2",
-        [netPoints, userId]
+        "UPDATE users SET loyalty_points = loyalty_points + $1 WHERE id = $2",
+        [pointsEarned, userId]
       );
     }
 
@@ -175,7 +279,7 @@ export const createOrder = async (req, res) => {
       await sendNotification(
         owner.rows[0].id,
         "New Order 🍕",
-        `New order #${order.id} → ${Number(total)} DA`,
+        `New order #${order.id} → ${total} DA`,
         { type: "new_order", order_id: order.id.toString() }
       );
     }
@@ -183,12 +287,15 @@ export const createOrder = async (req, res) => {
     res.json({
       message: "Order created 🎉",
       order_id: order.id,
+      total,
+      subtotal,
+      delivery_fee: deliveryFee,
+      discount: discountAmount,
       estimated_minutes: estimatedMinutes,
       points_earned: pointsEarned,
     });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -198,7 +305,7 @@ export const getOrders = async (req, res) => {
     const result = await pool.query("SELECT * FROM orders ORDER BY id DESC");
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -208,18 +315,24 @@ export const updateOrderStatus = async (req, res) => {
     const { id } = req.params;
     const { status } = req.body;
 
+    if (!ORDER_STATUSES.includes(status)) {
+      return res.status(400).json({ error: "Invalid status" });
+    }
+
+    // A restaurant owner may only touch orders placed with their restaurant.
+    const order = await findAccessibleOrder(req.user, id);
+    if (!order) {
+      return res.status(404).json({ error: "Order not found" });
+    }
+
     const result = await pool.query(
       "UPDATE orders SET status = $1 WHERE id = $2 RETURNING *",
       [status, id]
     );
 
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: "Order not found" });
-    }
-
     res.json({ message: "Order status updated", order: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -240,7 +353,7 @@ export const assignDriver = async (req, res) => {
 
     res.json({ message: "Driver assigned", order: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -263,7 +376,7 @@ export const getAvailableOrdersForDrivers = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -318,7 +431,7 @@ export const driverAcceptOrder = async (req, res) => {
       `UPDATE orders
        SET driver_id = $1, status = 'on_the_way',
            driver_fee = $3, fee_funder = $4
-       WHERE id = $2 AND driver_id IS NULL
+       WHERE id = $2 AND driver_id IS NULL AND status = 'confirmed'
        RETURNING *`,
       [driverId, id, driverFee, feeFunder]
     );
@@ -337,8 +450,7 @@ export const driverAcceptOrder = async (req, res) => {
 
     res.json({ message: "Order accepted by driver", order: result.rows[0] });
   } catch (err) {
-    console.error("DRIVER ACCEPT ERROR:", err);
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -346,10 +458,14 @@ export const driverAcceptOrder = async (req, res) => {
 export const markAsDelivered = async (req, res) => {
   try {
     const { id } = req.params;
+    const driverId = req.user.id;
 
+    // Only the driver carrying this order may complete it.
     const result = await pool.query(
-      "UPDATE orders SET status = 'delivered', delivered_at = NOW() WHERE id = $1 RETURNING *",
-      [id]
+      `UPDATE orders SET status = 'delivered', delivered_at = NOW()
+       WHERE id = $1 AND driver_id = $2 AND status = 'on_the_way'
+       RETURNING *`,
+      [id, driverId]
     );
 
     if (result.rows.length === 0) {
@@ -382,7 +498,7 @@ export const markAsDelivered = async (req, res) => {
 
     res.json({ message: "Order delivered", order: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -430,7 +546,7 @@ export const confirmOrder = async (req, res) => {
 
     res.json({ message: "Order confirmed", order: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -474,7 +590,7 @@ export const cancelOrder = async (req, res) => {
 
     res.json({ message: "Order cancelled", order: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -521,7 +637,7 @@ export const customerCancelOrder = async (req, res) => {
 
     res.json({ message: "Order cancelled", order: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -579,7 +695,7 @@ export const driverCancelOrder = async (req, res) => {
       order: result.rows[0]
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -606,7 +722,7 @@ export const getMyDriverOrders = async (req, res) => {
 
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -634,7 +750,7 @@ export const getMyCustomerOrders = async (req, res) => {
 
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -642,6 +758,11 @@ export const getMyCustomerOrders = async (req, res) => {
 export const getOrderItems = async (req, res) => {
   try {
     const { id } = req.params;
+
+    const order = await findAccessibleOrder(req.user, id);
+    if (!order) {
+      return res.status(404).json({ error: "Order not found" });
+    }
 
     const result = await pool.query(
       `SELECT oi.*, mi.name as menu_item_name
@@ -653,8 +774,7 @@ export const getOrderItems = async (req, res) => {
 
     res.json(result.rows);
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -690,7 +810,7 @@ export const getRestaurantOrders = async (req, res) => {
 
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -715,7 +835,7 @@ export const driverPickup = async (req, res) => {
 
     res.json({ message: "Picked up", order: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -724,7 +844,17 @@ export const updateDriverLocation = async (req, res) => {
   try {
     const { id } = req.params;
     const driverId = req.user.id;
-    const { latitude, longitude } = req.body;
+    const latitude = Number(req.body.latitude);
+    const longitude = Number(req.body.longitude);
+
+    if (
+      !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude) ||
+      Math.abs(latitude) > 90 ||
+      Math.abs(longitude) > 180
+    ) {
+      return res.status(400).json({ error: "Invalid coordinates" });
+    }
 
     await pool.query(
       `UPDATE orders SET
@@ -737,7 +867,7 @@ export const updateDriverLocation = async (req, res) => {
 
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -746,17 +876,12 @@ export const getDriverLocation = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const result = await pool.query(
-      `SELECT driver_latitude, driver_longitude
-       FROM orders WHERE id = $1`,
-      [id]
-    );
-
-    if (result.rows.length === 0) {
+    const order = await findAccessibleOrder(req.user, id);
+    if (!order) {
       return res.status(404).json({ error: "Order not found" });
     }
 
-    const { driver_latitude, driver_longitude } = result.rows[0];
+    const { driver_latitude, driver_longitude } = order;
 
     if (!driver_latitude || !driver_longitude) {
       return res.json({ available: false });
@@ -764,7 +889,7 @@ export const getDriverLocation = async (req, res) => {
 
     res.json({ latitude: driver_latitude, longitude: driver_longitude });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -804,7 +929,7 @@ export const getDriverEarnings = async (req, res) => {
       recent: recent.rows,
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -829,6 +954,6 @@ export const getMyPoints = async (req, res) => {
       month_points: monthPoints,
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };

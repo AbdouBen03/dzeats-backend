@@ -19,5 +19,8 @@ const storage = new CloudinaryStorage({
   },
 });
 
-export const uploadRestaurant = multer({ storage });
+export const uploadRestaurant = multer({
+  storage,
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+});
 export default cloudinary;

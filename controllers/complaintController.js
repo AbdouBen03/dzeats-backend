@@ -1,9 +1,33 @@
 import pool from "../config/db.js";
+import { serverError } from "../utils/httpError.js";
+
+const COMPLAINT_STATUSES = [
+  "pending", "in_progress", "in_review", "resolved", "rejected", "closed",
+];
 
 export const submitComplaint = async (req, res) => {
   try {
     const userId = req.user.id;
-    const { order_id, type, description } = req.body;
+    const { order_id, type } = req.body;
+    const description =
+      typeof req.body.description === "string"
+        ? req.body.description.trim().slice(0, 2000)
+        : "";
+
+    if (!description) {
+      return res.status(400).json({ error: "Description is required" });
+    }
+
+    // A complaint can only be filed against one of the caller's own orders.
+    if (order_id != null) {
+      const own = await pool.query(
+        "SELECT 1 FROM orders WHERE id = $1 AND user_id = $2",
+        [order_id, userId]
+      );
+      if (own.rows.length === 0) {
+        return res.status(403).json({ error: "Not your order" });
+      }
+    }
 
     const result = await pool.query(
       `INSERT INTO complaints (user_id, order_id, type, description)
@@ -13,7 +37,7 @@ export const submitComplaint = async (req, res) => {
 
     res.json({ message: "Complaint submitted", complaint: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -26,7 +50,7 @@ export const getMyComplaints = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -55,7 +79,7 @@ export const getAllComplaints = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -64,13 +88,21 @@ export const updateComplaintStatus = async (req, res) => {
     const { id } = req.params;
     const { status } = req.body;
 
+    if (!COMPLAINT_STATUSES.includes(status)) {
+      return res.status(400).json({ error: "Invalid status" });
+    }
+
     const result = await pool.query(
       "UPDATE complaints SET status = $1 WHERE id = $2 RETURNING *",
       [status, id]
     );
 
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "Complaint not found" });
+    }
+
     res.json({ message: "Status updated", complaint: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };

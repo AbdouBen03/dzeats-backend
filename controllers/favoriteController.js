@@ -1,4 +1,5 @@
 import pool from "../config/db.js";
+import { serverError } from "../utils/httpError.js";
 
 export const getFavorites = async (req, res) => {
   try {
@@ -12,7 +13,7 @@ export const getFavorites = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -26,7 +27,7 @@ export const getFavoriteIds = async (req, res) => {
     );
     res.json(result.rows.map((r) => r.restaurant_id));
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -54,6 +55,6 @@ export const toggleFavorite = async (req, res) => {
       res.json({ message: "Added to favorites", isFavorite: true });
     }
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
