@@ -1,6 +1,9 @@
 import pool from "../config/db.js";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
+import { asyncHandler } from "../utils/asyncHandler.js";
+import { badRequest } from "../utils/httpError.js";
+import { requireRow } from "../utils/rows.js";
 
 export const register = async (req, res) => {
   const { name, phone, password, role } = req.body;
@@ -61,102 +64,77 @@ export const login = async (req, res) => {
   res.status(500).json(err.message);
 }
 };
-export const saveFcmToken = async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const { fcm_token } = req.body;
+export const saveFcmToken = asyncHandler(async (req, res) => {
+  const { fcm_token } = req.body;
 
-    await pool.query(
-      "UPDATE users SET fcm_token = $1 WHERE id = $2",
-      [fcm_token, userId]
-    );
+  await pool.query("UPDATE users SET fcm_token = $1 WHERE id = $2", [
+    fcm_token,
+    req.user.id,
+  ]);
 
-    res.json({ message: "FCM token saved" });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-};
+  res.json({ message: "FCM token saved" });
+});
 // Update profile
-export const updateProfile = async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const { name, phone } = req.body;
+export const updateProfile = asyncHandler(async (req, res) => {
+  const { name, phone } = req.body;
 
-    const result = await pool.query(
-      "UPDATE users SET name = $1, phone = $2 WHERE id = $3 RETURNING id, name, phone, role",
-      [name, phone, userId]
-    );
+  const result = await pool.query(
+    "UPDATE users SET name = $1, phone = $2 WHERE id = $3 RETURNING id, name, phone, role",
+    [name, phone, req.user.id]
+  );
 
-    res.json({ message: "Profile updated", user: result.rows[0] });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-};
+  res.json({ message: "Profile updated", user: result.rows[0] });
+});
 
 // Change password
-export const changePassword = async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const { current_password, new_password } = req.body;
+export const changePassword = asyncHandler(async (req, res) => {
+  const userId = req.user.id;
+  const { current_password, new_password } = req.body;
 
-    const user = await pool.query(
-      "SELECT * FROM users WHERE id = $1",
-      [userId]
-    );
+  const user = requireRow(
+    await pool.query("SELECT * FROM users WHERE id = $1", [userId]),
+    "User not found"
+  );
 
-    if (user.rows.length === 0) {
-      return res.status(404).json({ error: "User not found" });
-    }
+  const valid = await bcrypt.compare(current_password, user.password);
 
-    const valid = await bcrypt.compare(
-      current_password,
-      user.rows[0].password
-    );
-
-    if (!valid) {
-      return res.status(400).json({ error: "Current password is wrong" });
-    }
-
-    const hashedPassword = await bcrypt.hash(new_password, 10);
-
-    await pool.query(
-      "UPDATE users SET password = $1 WHERE id = $2",
-      [hashedPassword, userId]
-    );
-
-    res.json({ message: "Password changed successfully" });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+  if (!valid) {
+    throw badRequest("Current password is wrong");
   }
-};
+
+  const hashedPassword = await bcrypt.hash(new_password, 10);
+
+  await pool.query("UPDATE users SET password = $1 WHERE id = $2", [
+    hashedPassword,
+    userId,
+  ]);
+
+  res.json({ message: "Password changed successfully" });
+});
 
 // Get order statistics for customer
 
-export const getMyStats = async (req, res) => {
-  try {
-    const userId = req.user.id;
+export const getMyStats = asyncHandler(async (req, res) => {
+  const userId = req.user.id;
 
-    const result = await pool.query(
-      `SELECT 
-        COUNT(*) AS total_orders,
-        COUNT(*) FILTER (WHERE status = 'delivered') AS delivered_orders,
-        COALESCE(SUM(total) FILTER (WHERE status = 'delivered'), 0) AS total_spent
-       FROM orders
-       WHERE user_id = $1`,
-      [userId]
-    );
+  const result = await pool.query(
+    `SELECT
+      COUNT(*) AS total_orders,
+      COUNT(*) FILTER (WHERE status = 'delivered') AS delivered_orders,
+      COALESCE(SUM(total) FILTER (WHERE status = 'delivered'), 0) AS total_spent
+     FROM orders
+     WHERE user_id = $1`,
+    [userId]
+  );
 
-    // get loyalty points
-    const user = await pool.query(
-      "SELECT loyalty_points FROM users WHERE id = $1",
-      [userId]
-    );
+  // get loyalty points
+  const user = await pool.query(
+    "SELECT loyalty_points FROM users WHERE id = $1",
+    [userId]
+  );
 
-    res.json({
-      ...result.rows[0],
-      loyalty_points: user.rows[0]?.loyalty_points || 0,
-    });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-};
+  res.json({
+    ...result.rows[0],
+    loyalty_points: user.rows[0]?.loyalty_points || 0,
+  });
+});
