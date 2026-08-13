@@ -66,8 +66,9 @@ export const createPromoCode = async (req, res) => {
     }
 
     const result = await pool.query(
-      `INSERT INTO promo_codes (code, discount_percent, max_uses, expires_at)
-       VALUES ($1, $2, $3, $4) RETURNING *`,
+      `INSERT INTO promo_codes
+         (code, discount_percent, max_uses, expires_at, is_active, used_count)
+       VALUES ($1, $2, $3, $4, TRUE, 0) RETURNING *`,
       [code.trim().toUpperCase(), discountPercent, maxUses, expires_at || null]
     );
 

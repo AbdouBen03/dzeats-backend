@@ -36,8 +36,9 @@ app.disable("x-powered-by");
 // Behind a hosting proxy (Render, Railway, nginx) req.ip is the proxy unless
 // we trust the forwarding headers — set TRUST_PROXY=1 there so rate limiting
 // keys on the real client IP.
-if (process.env.TRUST_PROXY) {
-  app.set("trust proxy", Number(process.env.TRUST_PROXY) || 1);
+const trustProxy = Number(process.env.TRUST_PROXY);
+if (Number.isFinite(trustProxy) && trustProxy > 0) {
+  app.set("trust proxy", trustProxy);
 }
 
 // Browser clients must be allowlisted via CORS_ORIGINS (comma separated).
@@ -47,18 +48,29 @@ const allowedOrigins = (process.env.CORS_ORIGINS || "")
   .map((o) => o.trim())
   .filter(Boolean);
 
+// With no allowlist, dev reflects any origin for convenience but production
+// rejects every browser origin instead of falling back to "allow all".
+const isProduction = process.env.NODE_ENV === "production";
+
 if (allowedOrigins.length === 0) {
   console.warn(
-    "WARNING: CORS_ORIGINS is not set — every browser origin is allowed. " +
-      "Set CORS_ORIGINS to your dashboard URL(s) in production."
+    isProduction
+      ? "WARNING: CORS_ORIGINS is not set — all browser origins are blocked. " +
+          "Set CORS_ORIGINS to your dashboard URL(s)."
+      : "WARNING: CORS_ORIGINS is not set — allowing any origin (dev only)."
   );
 }
 
 app.use(
   cors({
     origin: (origin, callback) => {
-      if (!origin || allowedOrigins.length === 0) return callback(null, true);
+      // No Origin header means a non-browser client (the mobile app, curl),
+      // which CORS does not protect anyway.
+      if (!origin) return callback(null, true);
       if (allowedOrigins.includes(origin)) return callback(null, true);
+      if (allowedOrigins.length === 0 && !isProduction) {
+        return callback(null, true);
+      }
       return callback(null, false);
     },
   })

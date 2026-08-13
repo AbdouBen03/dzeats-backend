@@ -2,6 +2,10 @@ import pool from "../config/db.js";
 import { serverError } from "../utils/httpError.js";
 import { sendNotification, sendNotificationToRole } from "../utils/notify.js";
 
+// Monetary value of one redeemed loyalty point, in DA. Must match the rate
+// the Flutter app shows customers at checkout.
+const POINT_VALUE_DA = Number(process.env.LOYALTY_POINT_VALUE_DA || 1);
+
 // ─── Driver fee helpers ──────────────────────────────────────────────────────
 // Straight-line distance between two points (km). Returns null if any missing.
 function haversineKm(lat1, lon1, lat2, lon2) {
@@ -54,6 +58,12 @@ function driverBonusPercent(monthPoints) {
   return 0;
 }
 
+// Status changes a restaurant owner may make, keyed by the current status.
+const OWNER_TRANSITIONS = {
+  pending: ["confirmed", "cancelled"],
+  confirmed: ["cancelled"],
+};
+
 export const ORDER_STATUSES = [
   "pending", "confirmed", "on_the_way", "delivered", "cancelled",
 ];
@@ -84,43 +94,61 @@ async function findAccessibleOrder(user, orderId) {
 
 // CREATE ORDER
 export const createOrder = async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const {
-      restaurant_id,
-      items,
-      delivery_address,
-      promo_code,
-      scheduled_at,
-      delivery_latitude,
-      delivery_longitude,
-      redeem_points,
-    } = req.body;
+  const userId = req.user.id;
+  const {
+    restaurant_id,
+    items,
+    delivery_address,
+    promo_code,
+    scheduled_at,
+    delivery_latitude,
+    delivery_longitude,
+    redeem_points,
+  } = req.body;
 
-    if (!Array.isArray(items) || items.length === 0 || items.length > 50) {
-      return res.status(400).json({ error: "Order has no items" });
-    }
-    if (typeof delivery_address !== "string" || !delivery_address.trim()) {
-      return res.status(400).json({ error: "Delivery address is required" });
-    }
+  if (!Array.isArray(items) || items.length === 0 || items.length > 50) {
+    return res.status(400).json({ error: "Order has no items" });
+  }
+  if (typeof delivery_address !== "string" || !delivery_address.trim()) {
+    return res.status(400).json({ error: "Delivery address is required" });
+  }
+
+  const redeem = Number(redeem_points || 0);
+  if (!Number.isInteger(redeem) || redeem < 0) {
+    return res.status(400).json({ error: "Invalid points redemption" });
+  }
+
+  // Pricing, promo consumption, points and the order rows all move together:
+  // a rejected or failed checkout must not burn a promo use or the customer's
+  // points, so everything runs on one client inside a transaction.
+  const client = await pool.connect();
+  const rollback = async () => {
+    await client.query("ROLLBACK").catch(() => {});
+  };
+
+  try {
+    await client.query("BEGIN");
 
     // validate restaurant
-    const restaurant = await pool.query(
+    const restaurant = await client.query(
       "SELECT * FROM restaurants WHERE id = $1",
       [restaurant_id]
     );
 
     if (restaurant.rows.length === 0) {
+      await rollback();
       return res.status(404).json({ error: "Restaurant not found" });
     }
 
     const rest = restaurant.rows[0];
 
     if (rest.blocked === true || rest.approved === false) {
+      await rollback();
       return res.status(403).json({ error: "Restaurant is unavailable" });
     }
 
     if (!rest.is_open) {
+      await rollback();
       return res.status(400).json({ error: "Restaurant is currently closed" });
     }
 
@@ -141,10 +169,11 @@ export const createOrder = async (req, res) => {
           i.quantity > 50
       )
     ) {
+      await rollback();
       return res.status(400).json({ error: "Invalid order items" });
     }
 
-    const menuRows = await pool.query(
+    const menuRows = await client.query(
       `SELECT id, name, price FROM menu_items
        WHERE restaurant_id = $1
          AND id = ANY($2::int[])
@@ -154,6 +183,7 @@ export const createOrder = async (req, res) => {
 
     const menuById = new Map(menuRows.rows.map((m) => [m.id, m]));
     if (requested.some((i) => !menuById.has(i.id))) {
+      await rollback();
       return res.status(400).json({
         error: "One or more items are unavailable for this restaurant",
       });
@@ -165,6 +195,7 @@ export const createOrder = async (req, res) => {
     );
 
     if (subtotal < Number(rest.min_order || 0)) {
+      await rollback();
       return res.status(400).json({
         error: `Minimum order is ${rest.min_order} DA`,
       });
@@ -174,11 +205,11 @@ export const createOrder = async (req, res) => {
 
     // Apply (and consume) the promo code server-side; the conditional UPDATE
     // is what enforces max_uses under concurrent checkouts.
-    let discountAmount = 0;
+    let promoDiscount = 0;
     let appliedPromo = null;
     if (promo_code) {
       const code = String(promo_code).toUpperCase();
-      const promo = await pool.query(
+      const promo = await client.query(
         `UPDATE promo_codes SET used_count = used_count + 1
          WHERE code = $1
            AND is_active = TRUE
@@ -189,14 +220,39 @@ export const createOrder = async (req, res) => {
       );
 
       if (promo.rows.length === 0) {
+        await rollback();
         return res.status(400).json({ error: "Invalid or expired promo code" });
       }
 
       appliedPromo = code;
-      discountAmount =
-        (subtotal * Number(promo.rows[0].discount_percent)) / 100;
+      promoDiscount = (subtotal * Number(promo.rows[0].discount_percent)) / 100;
     }
 
+    // Redeemed points become money off the food subtotal, and the conditional
+    // UPDATE both checks and deducts the balance so concurrent checkouts
+    // cannot spend the same points twice.
+    let pointsDiscount = 0;
+    if (redeem > 0) {
+      pointsDiscount = redeem * POINT_VALUE_DA;
+      if (pointsDiscount > subtotal - promoDiscount) {
+        await rollback();
+        return res
+          .status(400)
+          .json({ error: "Too many points for this order" });
+      }
+
+      const spent = await client.query(
+        `UPDATE users SET loyalty_points = loyalty_points - $1
+         WHERE id = $2 AND loyalty_points >= $1`,
+        [redeem, userId]
+      );
+      if (spent.rowCount === 0) {
+        await rollback();
+        return res.status(400).json({ error: "Not enough points" });
+      }
+    }
+
+    const discountAmount = promoDiscount + pointsDiscount;
     const total = Math.max(0, subtotal - discountAmount + deliveryFee);
 
     // calculate estimated delivery time
@@ -206,24 +262,7 @@ export const createOrder = async (req, res) => {
         (rest.delivery_time_min || 20)
     );
 
-    // Loyalty-points redemption: the conditional UPDATE both checks and
-    // deducts the balance, so concurrent checkouts cannot spend it twice.
-    const redeem = Number(redeem_points || 0);
-    if (!Number.isInteger(redeem) || redeem < 0) {
-      return res.status(400).json({ error: "Invalid points redemption" });
-    }
-    if (redeem > 0) {
-      const spent = await pool.query(
-        `UPDATE users SET loyalty_points = loyalty_points - $1
-         WHERE id = $2 AND loyalty_points >= $1`,
-        [redeem, userId]
-      );
-      if (spent.rowCount === 0) {
-        return res.status(400).json({ error: "Not enough points" });
-      }
-    }
-
-    const orderResult = await pool.query(
+    const orderResult = await client.query(
       `INSERT INTO orders
         (user_id, restaurant_id, total, status, delivery_address,
          delivery_fee, promo_code, discount, scheduled_at,
@@ -248,7 +287,7 @@ export const createOrder = async (req, res) => {
 
     for (const item of requested) {
       const menuItem = menuById.get(item.id);
-      await pool.query(
+      await client.query(
         `INSERT INTO order_items
           (order_id, menu_item_id, name, quantity, price, note)
          VALUES ($1, $2, $3, $4, $5, $6)`,
@@ -261,20 +300,22 @@ export const createOrder = async (req, res) => {
     // deducted above).
     const pointsEarned = Math.floor(total / 10);
     if (pointsEarned > 0) {
-      await pool.query(
+      await client.query(
         "UPDATE users SET loyalty_points = loyalty_points + $1 WHERE id = $2",
         [pointsEarned, userId]
       );
     }
 
-    // notify restaurant owner
-    const owner = await pool.query(
+    const owner = await client.query(
       `SELECT u.id FROM users u
        JOIN restaurants r ON r.owner_id = u.id
        WHERE r.id = $1 AND u.fcm_token IS NOT NULL`,
       [restaurant_id]
     );
 
+    await client.query("COMMIT");
+
+    // notify restaurant owner (after the order is durable)
     if (owner.rows.length > 0) {
       await sendNotification(
         owner.rows[0].id,
@@ -291,11 +332,15 @@ export const createOrder = async (req, res) => {
       subtotal,
       delivery_fee: deliveryFee,
       discount: discountAmount,
+      points_discount: pointsDiscount,
       estimated_minutes: estimatedMinutes,
       points_earned: pointsEarned,
     });
   } catch (err) {
+    await rollback();
     serverError(res, err);
+  } finally {
+    client.release();
   }
 };
 
@@ -323,6 +368,17 @@ export const updateOrderStatus = async (req, res) => {
     const order = await findAccessibleOrder(req.user, id);
     if (!order) {
       return res.status(404).json({ error: "Order not found" });
+    }
+
+    // Owners accept or cancel; they cannot jump an order to a driver-owned
+    // state (`on_the_way`/`delivered`) or revive one that already moved on.
+    if (req.user.role !== "admin") {
+      const allowedNext = OWNER_TRANSITIONS[order.status] || [];
+      if (!allowedNext.includes(status)) {
+        return res.status(403).json({
+          error: `Cannot change an order from ${order.status} to ${status}`,
+        });
+      }
     }
 
     const result = await pool.query(
