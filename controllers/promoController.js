@@ -1,8 +1,13 @@
 import pool from "../config/db.js";
+import { serverError } from "../utils/httpError.js";
 
 export const validatePromoCode = async (req, res) => {
   try {
     const { code, total } = req.body;
+
+    if (typeof code !== "string" || !code.trim()) {
+      return res.status(400).json({ error: "Promo code is required" });
+    }
 
     const result = await pool.query(
       `SELECT * FROM promo_codes 
@@ -27,7 +32,7 @@ export const validatePromoCode = async (req, res) => {
       discount_amount: discount.toFixed(2),
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -38,23 +43,38 @@ export const getAllPromoCodes = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
 export const createPromoCode = async (req, res) => {
   try {
-    const { code, discount_percent, max_uses, expires_at } = req.body;
+    const { code, expires_at } = req.body;
+    const discountPercent = Number(req.body.discount_percent);
+    const maxUses = Number(req.body.max_uses);
+
+    if (typeof code !== "string" || !/^[A-Za-z0-9_-]{3,32}$/.test(code.trim())) {
+      return res.status(400).json({ error: "Invalid promo code" });
+    }
+    if (!(discountPercent > 0 && discountPercent <= 100)) {
+      return res
+        .status(400)
+        .json({ error: "discount_percent must be between 1 and 100" });
+    }
+    if (!Number.isInteger(maxUses) || maxUses < 1) {
+      return res.status(400).json({ error: "max_uses must be a positive integer" });
+    }
 
     const result = await pool.query(
-      `INSERT INTO promo_codes (code, discount_percent, max_uses, expires_at)
-       VALUES ($1, $2, $3, $4) RETURNING *`,
-      [code.toUpperCase(), discount_percent, max_uses, expires_at]
+      `INSERT INTO promo_codes
+         (code, discount_percent, max_uses, expires_at, is_active, used_count)
+       VALUES ($1, $2, $3, $4, TRUE, 0) RETURNING *`,
+      [code.trim().toUpperCase(), discountPercent, maxUses, expires_at || null]
     );
 
     res.json(result.rows[0]);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -64,6 +84,6 @@ export const deletePromoCode = async (req, res) => {
     await pool.query("DELETE FROM promo_codes WHERE id = $1", [id]);
     res.json({ message: "Promo code deleted" });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };

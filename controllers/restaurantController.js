@@ -1,4 +1,5 @@
 import pool from "../config/db.js";
+import { serverError } from "../utils/httpError.js";
 
 export const getRestaurants = async (req, res) => {
   try {
@@ -16,7 +17,7 @@ export const getRestaurants = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json(err.message);
+    serverError(res, err);
   }
 };
 
@@ -29,7 +30,7 @@ export const createRestaurant = async (req, res) => {
     );
     res.json(result.rows[0]);
   } catch (err) {
-    res.status(500).json(err.message);
+    serverError(res, err);
   }
 };
 
@@ -83,7 +84,7 @@ export const updateRestaurantSettings = async (req, res) => {
 
     res.json(result.rows[0]);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -197,7 +198,7 @@ export const getRestaurantAnalytics = async (req, res) => {
       })),
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -223,6 +224,6 @@ export const updateMyRestaurant = async (req, res) => {
 
     res.json({ message: "Restaurant updated", restaurant: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };

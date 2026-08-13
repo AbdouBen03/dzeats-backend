@@ -7,11 +7,15 @@ export const verifyToken = (req, res, next) => {
     return res.status(401).json("No token provided");
   }
 
-  const token = authHeader.split(" ")[1];
+  const [scheme, token] = authHeader.split(" ");
+
+  if (!/^Bearer$/i.test(scheme || "") || !token) {
+    return res.status(401).json("Malformed authorization header");
+  }
 
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    req.user = decoded; // save user info
+    req.user = { id: decoded.id, role: decoded.role };
     next();
   } catch (err) {
     return res.status(403).json("Invalid token");

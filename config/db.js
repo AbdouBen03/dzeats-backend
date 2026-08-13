@@ -14,9 +14,13 @@ const pool = new Pool({
   password: process.env.DB_PASS,
   port: process.env.DB_PORT,
  connectionString: process.env.DATABASE_URL,
-  ssl: {
-    rejectUnauthorized: false
-  }
+  // Verify the server certificate by default. DB_SSL_INSECURE=true keeps TLS
+  // but skips verification (managed providers with an untrusted chain);
+  // DB_SSL=disable turns TLS off entirely for a plain local/in-VPC Postgres.
+  ssl:
+    process.env.DB_SSL === "disable"
+      ? false
+      : { rejectUnauthorized: process.env.DB_SSL_INSECURE !== "true" }
 
 });
 

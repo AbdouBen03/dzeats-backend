@@ -1,9 +1,17 @@
 import pool from "../config/db.js";
+import { serverError } from "../utils/httpError.js";
+
+const isValidRating = (value) =>
+  Number.isInteger(Number(value)) && Number(value) >= 1 && Number(value) <= 5;
 
 export const submitRating = async (req, res) => {
   try {
     const userId = req.user.id;
     const { order_id, rating, comment } = req.body;
+
+    if (!isValidRating(rating)) {
+      return res.status(400).json({ error: "Rating must be between 1 and 5" });
+    }
 
     // get restaurant_id from order
     const order = await pool.query(
@@ -50,8 +58,7 @@ export const submitRating = async (req, res) => {
 
     res.json({ message: "Rating submitted ⭐" });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -63,6 +70,9 @@ export const rateRestaurant = async (req, res) => {
     const { restaurant_id, rating, comment } = req.body;
     if (!restaurant_id || !rating) {
       return res.status(400).json({ error: "restaurant_id and rating required" });
+    }
+    if (!isValidRating(rating)) {
+      return res.status(400).json({ error: "Rating must be between 1 and 5" });
     }
 
     // upsert the customer's standalone (order-less) rating for this restaurant
@@ -95,8 +105,7 @@ export const rateRestaurant = async (req, res) => {
 
     res.json({ message: "Rating submitted ⭐", avg: avg.rows[0].avg });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -111,7 +120,7 @@ export const getMyRestaurantRating = async (req, res) => {
     );
     res.json(result.rows[0] || {});
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -130,6 +139,6 @@ export const getRestaurantRatings = async (req, res) => {
 
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };

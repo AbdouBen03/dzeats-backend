@@ -13,7 +13,7 @@ import { uploadRestaurant } from "../config/cloudinaryRestaurant.js"; // ✅ add
 const router = express.Router();
 
 router.get("/", getRestaurants);
-router.post("/", createRestaurant);
+router.post("/", verifyToken, checkRole(["admin"]), createRestaurant);
 router.get("/analytics", verifyToken, checkRole(["restaurant_owner"]), getRestaurantAnalytics);
 router.put("/settings", verifyToken, checkRole(["restaurant_owner"]), updateRestaurantSettings);
 router.put("/my-restaurant", verifyToken, checkRole(["restaurant_owner"]), uploadRestaurant.single("banner"), updateMyRestaurant);

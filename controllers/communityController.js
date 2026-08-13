@@ -1,4 +1,5 @@
 import pool from "../config/db.js";
+import { serverError } from "../utils/httpError.js";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Community reviews feed
@@ -13,11 +14,20 @@ import pool from "../config/db.js";
 export const createPost = async (req, res) => {
   try {
     const userId = req.user.id;
-    const { rating, caption, restaurant_id } = req.body;
+    const { restaurant_id } = req.body;
+    const rating = Number(req.body.rating || 0);
+    const caption =
+      typeof req.body.caption === "string"
+        ? req.body.caption.trim().slice(0, 1000)
+        : null;
+
+    if (!Number.isInteger(rating) || rating < 0 || rating > 5) {
+      return res.status(400).json({ error: "Rating must be between 0 and 5" });
+    }
     // Cloudinary upload middleware puts the hosted URL on req.file.path.
     const photoUrl = req.file ? req.file.path : null;
 
-    if (!photoUrl && (!caption || !caption.trim())) {
+    if (!photoUrl && !caption) {
       return res
         .status(400)
         .json({ error: "Add a photo or write something" });
@@ -30,15 +40,15 @@ export const createPost = async (req, res) => {
       [
         userId,
         restaurant_id ? Number(restaurant_id) : null,
-        rating ? Number(rating) : 0,
-        caption ? caption.trim() : null,
+        rating,
+        caption,
         photoUrl,
       ]
     );
 
     res.status(201).json(result.rows[0]);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -66,7 +76,7 @@ export const getFeed = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -103,7 +113,7 @@ export const toggleLike = async (req, res) => {
 
     res.json({ liked, like_count: Number(count.rows[0].c) });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -121,7 +131,7 @@ export const getComments = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -130,16 +140,19 @@ export const addComment = async (req, res) => {
   try {
     const userId = req.user.id;
     const postId = Number(req.params.id);
-    const { comment } = req.body;
+    const comment =
+      typeof req.body.comment === "string"
+        ? req.body.comment.trim().slice(0, 1000)
+        : "";
 
-    if (!comment || !comment.trim()) {
+    if (!comment) {
       return res.status(400).json({ error: "Comment is empty" });
     }
 
     const inserted = await pool.query(
       `INSERT INTO community_comments (post_id, user_id, comment)
        VALUES ($1, $2, $3) RETURNING *`,
-      [postId, userId, comment.trim()]
+      [postId, userId, comment]
     );
 
     const u = await pool.query("SELECT name FROM users WHERE id = $1", [
@@ -151,7 +164,7 @@ export const addComment = async (req, res) => {
       author_name: u.rows[0]?.name || "",
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -173,6 +186,6 @@ export const deletePost = async (req, res) => {
     }
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };

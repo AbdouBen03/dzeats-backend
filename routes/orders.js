@@ -36,14 +36,14 @@ router.get("/customer/my-orders", verifyToken, checkRole(["customer"]), getMyCus
 router.get("/restaurant/my-orders", verifyToken, checkRole(["restaurant_owner"]), getRestaurantOrders);
 
 // ✅ General routes
-router.get("/", verifyToken, getOrders);
+router.get("/", verifyToken, checkRole(["admin"]), getOrders);
 router.post("/", verifyToken, checkRole(["customer"]), createOrder);
 router.get("/:id/items", verifyToken, getOrderItems);
 
 // ✅ Parameterized routes LAST
-router.put("/:id/status", verifyToken, checkRole(["restaurant"]), updateOrderStatus);
+router.put("/:id/status", verifyToken, checkRole(["restaurant_owner", "admin"]), updateOrderStatus);
 router.put("/:id/driver-accept", verifyToken, checkRole(["driver"]), driverAcceptOrder);
-router.put("/:id/assign-driver", verifyToken, assignDriver);
+router.put("/:id/assign-driver", verifyToken, checkRole(["admin"]), assignDriver);
 router.put("/:id/deliver", verifyToken, checkRole(["driver"]), markAsDelivered);
 router.put("/:id/confirm", verifyToken, checkRole(["restaurant_owner"]), confirmOrder);
 router.put("/:id/cancel", verifyToken, checkRole(["restaurant_owner"]), cancelOrder);

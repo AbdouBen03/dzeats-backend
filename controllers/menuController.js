@@ -1,4 +1,17 @@
 import pool from "../config/db.js";
+import { serverError } from "../utils/httpError.js";
+
+// Menu item fields are owner-supplied; keep them sane before they hit the DB.
+const validateMenuItem = ({ name, price }) => {
+  if (typeof name !== "string" || !name.trim() || name.trim().length > 120) {
+    return "Name is required (max 120 characters)";
+  }
+  const value = Number(price);
+  if (!Number.isFinite(value) || value <= 0) {
+    return "Price must be a positive number";
+  }
+  return null;
+};
 
 export const getMenu = async (req, res) => {
   const { restaurant_id } = req.params;
@@ -18,7 +31,7 @@ export const getMenu = async (req, res) => {
     }));
     res.json(formatted);
   } catch (err) {
-    res.status(500).json(err.message);
+    serverError(res, err);
   }
 };
 
@@ -54,7 +67,7 @@ export const getOwnerMenu = async (req, res) => {
 
     res.json({ restaurant: restaurant.rows[0], menu: formatted });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -72,6 +85,11 @@ export const addMenuItem = async (req, res) => {
     }
 
     const { name, price, category } = req.body;
+    const invalid = validateMenuItem({ name, price });
+    if (invalid) {
+      return res.status(400).json({ error: invalid });
+    }
+
     const restaurantId = restaurant.rows[0].id;
     const imageUrl = req.file ? req.file.path : null;
 
@@ -82,7 +100,7 @@ export const addMenuItem = async (req, res) => {
 
     res.json(result.rows[0]);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -91,6 +109,11 @@ export const editMenuItem = async (req, res) => {
     const userId = req.user.id;
     const { id } = req.params;
     const { name, price, category } = req.body;
+    const invalid = validateMenuItem({ name, price });
+    if (invalid) {
+      return res.status(400).json({ error: invalid });
+    }
+
     const imageUrl = req.file ? req.file.path : null;
 
     const check = await pool.query(
@@ -116,7 +139,7 @@ export const editMenuItem = async (req, res) => {
 
     res.json(result.rows[0]);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -139,7 +162,7 @@ export const deleteMenuItem = async (req, res) => {
     await pool.query("DELETE FROM menu_items WHERE id = $1", [id]);
     res.json({ message: "Item deleted" });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -168,6 +191,6 @@ export const toggleHideMenuItem = async (req, res) => {
 
     res.json({ message: "Item updated", item: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };

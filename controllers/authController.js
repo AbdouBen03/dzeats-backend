@@ -1,21 +1,43 @@
 import pool from "../config/db.js";
+import { serverError } from "../utils/httpError.js";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 
+const MIN_PASSWORD_LENGTH = 6;
+
 export const register = async (req, res) => {
-  const { name, phone, password, role } = req.body;
+  const { name, phone, password } = req.body;
 
   try {
+    if (typeof name !== "string" || !name.trim()) {
+      return res.status(400).json({ error: "Name is required" });
+    }
+    if (typeof phone !== "string" || !/^\+?[0-9]{6,20}$/.test(phone.trim())) {
+      return res.status(400).json({ error: "Valid phone number is required" });
+    }
+    if (typeof password !== "string" || password.length < MIN_PASSWORD_LENGTH) {
+      return res.status(400).json({
+        error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters`,
+      });
+    }
+
     const hashedPassword = await bcrypt.hash(password, 10);
 
+    // Self-signup is always a customer. Privileged roles (driver,
+    // restaurant_owner, admin) can only be created by an admin.
     const user = await pool.query(
-      "INSERT INTO users (name, phone, password, role) VALUES ($1,$2,$3,$4) RETURNING *",
-      [name, phone, hashedPassword, role || "customer"]
+      `INSERT INTO users (name, phone, password, role)
+       VALUES ($1,$2,$3,'customer')
+       RETURNING id, name, phone, role`,
+      [name.trim(), phone.trim(), hashedPassword]
     );
 
     res.json(user.rows[0]);
   } catch (err) {
-    res.status(500).json(err.message);
+    if (err.code === "23505" || err.code === "23514") {
+      return res.status(400).json({ error: "Phone number already in use" });
+    }
+    serverError(res, err);
   }
 };
 
@@ -23,19 +45,23 @@ export const login = async (req, res) => {
   const { phone, password } = req.body;
 
   try {
+    if (typeof phone !== "string" || typeof password !== "string") {
+      return res.status(400).json("Phone and password are required");
+    }
+
     const user = await pool.query(
       "SELECT * FROM users WHERE phone=$1",
-      [phone]
+      [phone.trim()]
     );
 
     if (user.rows.length === 0) {
-      return res.status(400).json("User not found");
+      return res.status(400).json("Invalid phone number or password");
     }
 
     const valid = await bcrypt.compare(password, user.rows[0].password);
 
     if (!valid) {
-      return res.status(400).json("Wrong password");
+      return res.status(400).json("Invalid phone number or password");
     }
 
     if (user.rows[0].blocked === true) {
@@ -57,8 +83,7 @@ export const login = async (req, res) => {
   phone: user.rows[0].phone // ✅ add phone
 });
   } catch (err) {
-  console.error("LOGIN ERROR:", err);
-  res.status(500).json(err.message);
+  serverError(res, err);
 }
 };
 export const saveFcmToken = async (req, res) => {
@@ -66,14 +91,18 @@ export const saveFcmToken = async (req, res) => {
     const userId = req.user.id;
     const { fcm_token } = req.body;
 
+    if (typeof fcm_token !== "string" || !fcm_token.trim()) {
+      return res.status(400).json({ error: "fcm_token is required" });
+    }
+
     await pool.query(
       "UPDATE users SET fcm_token = $1 WHERE id = $2",
-      [fcm_token, userId]
+      [fcm_token.trim(), userId]
     );
 
     res.json({ message: "FCM token saved" });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 // Update profile
@@ -82,14 +111,21 @@ export const updateProfile = async (req, res) => {
     const userId = req.user.id;
     const { name, phone } = req.body;
 
+    if (typeof name !== "string" || !name.trim()) {
+      return res.status(400).json({ error: "Name is required" });
+    }
+    if (typeof phone !== "string" || !/^\+?[0-9]{6,20}$/.test(phone.trim())) {
+      return res.status(400).json({ error: "Valid phone number is required" });
+    }
+
     const result = await pool.query(
       "UPDATE users SET name = $1, phone = $2 WHERE id = $3 RETURNING id, name, phone, role",
-      [name, phone, userId]
+      [name.trim(), phone.trim(), userId]
     );
 
     res.json({ message: "Profile updated", user: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -98,6 +134,15 @@ export const changePassword = async (req, res) => {
   try {
     const userId = req.user.id;
     const { current_password, new_password } = req.body;
+
+    if (
+      typeof new_password !== "string" ||
+      new_password.length < MIN_PASSWORD_LENGTH
+    ) {
+      return res.status(400).json({
+        error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters`,
+      });
+    }
 
     const user = await pool.query(
       "SELECT * FROM users WHERE id = $1",
@@ -126,7 +171,7 @@ export const changePassword = async (req, res) => {
 
     res.json({ message: "Password changed successfully" });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -157,6 +202,6 @@ export const getMyStats = async (req, res) => {
       loyalty_points: user.rows[0]?.loyalty_points || 0,
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };

@@ -1,27 +1,37 @@
 import pool from "../config/db.js";
+import { serverError } from "../utils/httpError.js";
 import bcrypt from "bcrypt";
 
 // Create any user (driver or restaurant_owner)
 export const createUser = async (req, res) => {
   const { name, phone, password, role } = req.body;
- console.log("Admin creating user, req.user:", req.user);
 
   try {
     if (!["driver", "restaurant_owner", "admin"].includes(role)) {
       return res.status(400).json({ error: "Invalid role" });
+    }
+    if (typeof name !== "string" || !name.trim()) {
+      return res.status(400).json({ error: "Name is required" });
+    }
+    if (typeof phone !== "string" || !/^\+?[0-9]{6,20}$/.test(phone.trim())) {
+      return res.status(400).json({ error: "Valid phone number is required" });
+    }
+    if (typeof password !== "string" || password.length < 6) {
+      return res
+        .status(400)
+        .json({ error: "Password must be at least 6 characters" });
     }
 
     const hashedPassword = await bcrypt.hash(password, 10);
 
     const result = await pool.query(
       "INSERT INTO users (name, phone, password, role) VALUES ($1,$2,$3,$4) RETURNING id, name, phone, role",
-      [name, phone, hashedPassword, role]
+      [name.trim(), phone.trim(), hashedPassword, role]
     );
 
     res.json({ message: "User created", user: result.rows[0] });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -38,8 +48,7 @@ export const createRestaurantForOwner = async (req, res) => {
 
     res.json({ message: "Restaurant created", restaurant: result.rows[0] });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -55,7 +64,7 @@ export const getAllUsers = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -73,7 +82,7 @@ export const setUserBlocked = async (req, res) => {
     }
     res.json({ message: "User updated", user: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -93,7 +102,7 @@ export const adjustUserPoints = async (req, res) => {
     }
     res.json({ message: "Points updated", user: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -129,7 +138,7 @@ export const getDriversWithStats = async (req, res) => {
       active: d.active === true,
     })));
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -148,7 +157,7 @@ export const getUserOrders = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 // Update user
@@ -168,7 +177,7 @@ export const updateUser = async (req, res) => {
 
     res.json({ message: "User updated", user: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -180,7 +189,7 @@ export const deleteUser = async (req, res) => {
     await pool.query("DELETE FROM users WHERE id = $1", [id]);
     res.json({ message: "User deleted" });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 // Update restaurant
@@ -200,7 +209,7 @@ export const updateRestaurant = async (req, res) => {
 
     res.json({ message: "Restaurant updated", restaurant: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -232,7 +241,7 @@ export const updateRestaurantFlags = async (req, res) => {
     }
     res.json({ message: "Restaurant updated", restaurant: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -258,7 +267,7 @@ export const sponsorRestaurant = async (req, res) => {
     }
     res.json({ message: "Sponsorship updated", restaurant: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -273,7 +282,7 @@ export const deleteRestaurant = async (req, res) => {
 
     res.json({ message: "Restaurant deleted" });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -288,7 +297,7 @@ export const getAllRestaurants = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -308,7 +317,7 @@ export const getAllOrders = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -419,7 +428,7 @@ export const getAdminStats = async (req, res) => {
       })),
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -449,7 +458,7 @@ export const adminSetOrderStatus = async (req, res) => {
     }
     res.json({ message: "Status updated", order: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -467,7 +476,7 @@ export const adminAssignDriver = async (req, res) => {
     }
     res.json({ message: "Driver assigned", order: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -485,7 +494,7 @@ export const adminRefundOrder = async (req, res) => {
     }
     res.json({ message: "Order refunded", order: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
 
@@ -502,6 +511,6 @@ export const updateRestaurantBanner = async (req, res) => {
 
     res.json({ message: "Banner updated", restaurant: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    serverError(res, err);
   }
 };
