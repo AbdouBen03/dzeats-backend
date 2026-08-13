@@ -12,6 +12,7 @@ const loginLimiter = rateLimit({
   max: 10,
   message: "Too many login attempts. Try again in a few minutes.",
   keyGenerator: (req) => `${req.ip}:${req.body?.phone ?? ""}`,
+  skipSuccessfulRequests: true,
 });
 
 const registerLimiter = rateLimit({
