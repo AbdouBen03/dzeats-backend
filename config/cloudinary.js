@@ -10,14 +10,21 @@ cloudinary.config({
   api_secret: process.env.CLOUDINARY_API_SECRET,
 });
 
-const storage = new CloudinaryStorage({
-  cloudinary,
-  params: {
-    folder: "dzeats/menu",
-    allowed_formats: ["jpg", "jpeg", "png", "webp"],
-    transformation: [{ width: 500, height: 500, crop: "fill" }],
-  },
-});
+const ALLOWED_FORMATS = ["jpg", "jpeg", "png", "webp"];
 
-export const upload = multer({ storage });
+// Multer middleware storing uploads in a Cloudinary folder with the given
+// transformation, e.g. createUploader("dzeats/menu", [{ width: 500, ... }]).
+export const createUploader = (folder, transformation) =>
+  multer({
+    storage: new CloudinaryStorage({
+      cloudinary,
+      params: { folder, allowed_formats: ALLOWED_FORMATS, transformation },
+    }),
+  });
+
+// Menu item photos: square thumbnails.
+export const upload = createUploader("dzeats/menu", [
+  { width: 500, height: 500, crop: "fill" },
+]);
+
 export default cloudinary;

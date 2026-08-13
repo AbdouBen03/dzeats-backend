@@ -40,6 +40,24 @@ export const sendNotification = async (userId, title, body, data = {}) => {
   }
 };
 
+// send to the owner of a restaurant (no-op when they have no fcm token)
+export const notifyRestaurantOwner = async (
+  restaurantId,
+  title,
+  body,
+  data = {}
+) => {
+  const owner = await pool.query(
+    `SELECT u.id FROM users u
+     JOIN restaurants r ON r.owner_id = u.id
+     WHERE r.id = $1 AND u.fcm_token IS NOT NULL`,
+    [restaurantId]
+  );
+
+  if (owner.rows.length === 0) return;
+  await sendNotification(owner.rows[0].id, title, body, data);
+};
+
 // send to all users of a specific role
 export const sendNotificationToRole = async (role, title, body, data = {}) => {
   try {
