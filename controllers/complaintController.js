@@ -1,9 +1,15 @@
 import pool from "../config/db.js";
 
-export const submitComplaint = async (req, res) => {
+export const submitComplaint = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const { order_id, type, description } = req.body;
+
+    if (!type || !description || !description.trim()) {
+      return res
+        .status(400)
+        .json({ error: "type and description are required" });
+    }
 
     const result = await pool.query(
       `INSERT INTO complaints (user_id, order_id, type, description)
@@ -13,11 +19,11 @@ export const submitComplaint = async (req, res) => {
 
     res.json({ message: "Complaint submitted", complaint: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
-export const getMyComplaints = async (req, res) => {
+export const getMyComplaints = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const result = await pool.query(
@@ -26,11 +32,11 @@ export const getMyComplaints = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
-export const getAllComplaints = async (req, res) => {
+export const getAllComplaints = async (req, res, next) => {
   try {
     // Include WHO filed it (name + role) and the related order's context
     // (restaurant + driver) so the admin can read and understand each report.
@@ -55,22 +61,32 @@ export const getAllComplaints = async (req, res) => {
     );
     res.json(result.rows);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
 
-export const updateComplaintStatus = async (req, res) => {
+export const updateComplaintStatus = async (req, res, next) => {
   try {
     const { id } = req.params;
     const { status } = req.body;
+
+    if (!status) {
+      return res.status(400).json({ error: "status is required" });
+    }
 
     const result = await pool.query(
       "UPDATE complaints SET status = $1 WHERE id = $2 RETURNING *",
       [status, id]
     );
 
+    // Without this the caller gets "Status updated" and complaint: undefined
+    // for a complaint id that does not exist.
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "Complaint not found" });
+    }
+
     res.json({ message: "Status updated", complaint: result.rows[0] });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 };
